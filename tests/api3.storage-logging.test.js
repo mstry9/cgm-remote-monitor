@@ -31,7 +31,10 @@ describe('API3 storage subscription logging', function () {
     const app = { get: name => name === 'enabledCollections' ? ['entries', 'treatments'] : undefined };
     const socket = new EventEmitter();
     socket.join = () => {};
-    return { socket, storage: new StorageSocket(app, {}, ctx) };
+    const storage = new StorageSocket(app, {}, ctx);
+    // init() hands the namespace the socket recheck; subscribe is called directly here.
+    storage.authority = { track () { return true; }, untrack () {} };
+    return { socket, storage };
   }
 
   for (const mode of ['accessToken', 'missingCredentials']) {
@@ -67,4 +70,26 @@ describe('API3 storage subscription logging', function () {
     assert.deepEqual(responses, [result]);
     assert.equal(logs.some(line => line.includes('storage-test-private-credential')), false);
   });
+
+  // #7275: a log line read in syslog or in a file keeps the text and loses
+  // the escape codes the terminal does not use.
+  for (const variable of ['NO_COLOR', 'NODE_DISABLE_COLORS']) {
+    it(`logs plain lines when ${variable} is set`, function () {
+      const saved = process.env[variable];
+      const force = process.env.FORCE_COLOR;
+      delete process.env.FORCE_COLOR;
+      process.env[variable] = '1';
+      try {
+        const { socket, storage } = fixture(new Error('storage-test-private-credential'));
+        storage.subscribe(socket, { accessToken: 'storage-test-private-credential' }, () => {});
+        assert.ok(logs.length > 0, 'the refusal is logged');
+        assert.ok(logs.every(line => line.includes('STORAGE SOCKET: ')), 'the prefix is still there');
+        assert.equal(logs.some(line => line.includes('\x1B[')), false, 'no escape codes');
+      } finally {
+        if (force !== undefined) process.env.FORCE_COLOR = force;
+        if (saved === undefined) delete process.env[variable];
+        else process.env[variable] = saved;
+      }
+    });
+  }
 });

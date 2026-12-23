@@ -14,7 +14,31 @@ Choose your application version and database version separately. **The v16 Compo
 
 For source and hosted installs, verify the Node version at build time and in the running app. Nightscout requires at least 22.24.0 within Node 22, 24.24.0 within Node 24, or 26.15.0 on the Node 26 line. Use a supported patched release. Node 20 can no longer start Nightscout. The Docker build and `.nvmrc` select 24.24.0.
 
-For source installs, select the runtime before running `npm ci`. Confirm the production build completes and starts after pruning. On Azure App Service for Windows, check the [Node version setting](https://learn.microsoft.com/en-us/azure/app-service/configure-language-nodejs) and confirm both `node --version` in Kudu and `process.version` in the application meet the minimum. A setting of `~24` alone cannot confirm the patch version. Check the actual runtime after a restart on every hosting platform.
+For source installs, select the runtime before running `npm ci --include=dev`. The build needs the development dependencies. Run `npm prune --omit=dev` only after the browser bundles have been built. Confirm the production build completes and starts after pruning. On Azure App Service for Windows, check the [Node version setting](https://learn.microsoft.com/en-us/azure/app-service/configure-language-nodejs) and confirm both `node --version` in Kudu and `process.version` in the application meet the minimum. A setting of `~24` alone cannot confirm the patch version. Check the actual runtime after a restart on every hosting platform.
+
+### Check hosted readiness
+
+For a single-site deployment, run **one Nightscout application process**. Keep the replica
+count at one and avoid overlapping old and new processes during a rollout.
+Multiple viewers can connect to that process. Using the same MongoDB database
+does not synchronise alarm snoozes or in-memory caches across processes.
+
+For a load balancer or Kubernetes readiness probe, request `GET /api/health` at the final HTTPS address. No token is needed. Require HTTP 200 and `{"status":"ok"}`. Check the probe against the running instance and allow for startup time. A redirect alone does not establish readiness.
+
+A boot error, missing database or failed ping returns HTTP 503 and `{"status":"unhealthy"}`. Check the application logs and database connectivity. Restarting Nightscout does not fix a database outage; restore database access first. The probe cannot tell whether glucose uploads, live updates or notifications are working. Verify those separately.
+
+If a log collector shows colour escape codes, check for `FORCE_COLOR` first. An explicit setting takes precedence. Remove it and set `NO_COLOR=1` or `NODE_DISABLE_COLORS=1` for plain Nightscout log prefixes.
+
+### Beta features
+
+Nightscout 16 includes two beta features for preview and feedback. **You do not need either to upgrade, and both stay off unless you turn them on.** The code they share with ordinary sites is in use on every site, so the checks in this guide apply whether or not you try them.
+
+| Feature | What to know |
+| --- | --- |
+| [Sign-in through an identity provider (OIDC)](oidc-sign-in.md) | Turned on by `oidc` in `ENABLE`. Wrong or missing settings stop the site from starting; remove `oidc` to recover. Keep the API secret working. Leave `OIDC_FALLBACK_ROLES` unset or read-only. |
+| [Multitenant roles](../README.md#multitenant-roles-nightscout-multitenant-beta) | A separate PostgreSQL deployment for organisations that run many sites. Not yet recommended for sites people rely on for alarms. An ordinary site is not converted by upgrading. |
+
+Try them on a test site, not your only site. Settings and behaviour may change in later releases. Please report what you find in the [issue tracker](https://github.com/nightscout/cgm-remote-monitor/issues), without keys, tokens or health data.
 
 ## Choose a database path
 
@@ -83,6 +107,39 @@ If the proxy terminates TLS or rewrites the host, check the
 On each viewer, verify a new reading arrives without refreshing, then
 disconnect, reconnect and verify another update.
 
+### Check sign-ins behind a proxy
+
+No new setting is required to keep working. With `TRUST_PROXY` unset,
+repeated sign-in failures across clients behind one proxy can add up to 250 ms
+to another sign-in. Check uploader retries and viewer reconnections.
+
+That wait does not protect a site on its own. With `TRUST_PROXY` unset,
+Nightscout reads client addresses from headers any caller can set, so the
+per-address delay does not hold back a caller who changes them, and the short
+shared wait slows only requests sent one at a time. For real protection, set
+`TRUST_PROXY` for your proxy chain
+([which value for which platform](proposals/trusted-proxy-migration.md#which-setting-for-which-deployment)),
+confirm it with the one-request check in that guide, and limit sign-in
+attempts at the ingress. A long `API_SECRET` remains the main defence against
+guessing.
+
+If your proxies connect from a private network (a Docker or home-server proxy,
+most cloud load balancers), `TRUST_PROXY=private` works without counting hops.
+Every host on that network is then trusted. If your platform's proxy connects
+from a public address, list its addresses, or set `TRUST_PROXY_CLIENT_HEADER` to
+the header it writes the client address into. Use the header only after
+checking that a copy sent by a client is replaced. With `TRUST_PROXY` unset,
+Nightscout logs once when `private` would resolve a different address.
+The API v2 token exchange now counts a wrong access token as a failed sign-in,
+with the same delays.
+
+Older clients may still send `?secret=` or `?token=` in a URL. These requests
+remain supported in v16, but the credential can appear in browser history,
+copied links, and proxy or hosting logs before Nightscout sees the request.
+Use the `api-secret` or `Authorization` header where the client supports it,
+avoid sharing credential-bearing URLs, and suppress query strings in upstream
+access and error logs. This exposure remains until those clients migrate.
+
 ### Check custom reports and queries
 
 Review [count and slice permissions](runtime-upgrade.md#count-and-slice-storage-permissions) and [profile batch validation](runtime-upgrade.md#api-v1-profile-uploads). Replay saved searches and uploader queries against the test site. Compare the returned records with 15.0.9, including the first and last records of each day. Nightscout screens API v1 `$regex` and `/pattern/flags` filters and API v3 `$re` filters by default.
@@ -99,7 +156,7 @@ Inspect your reverse proxy and hosting provider's request limits as well as Nigh
 
 Check the [README](../README.md) for your build. `UPLOAD_BODY_LIMIT` sets one limit for API v1 entries, treatments, device status, profile and food. All five default to 50 MiB per JSON request. A lower configured limit applies to all five, so retest every uploader after changing it. Earlier profile and food parsers capped JSON at 1 MiB. If you get HTTP 413, reduce the batch size and check each limit on the path before increasing server memory use.
 
-API v1 status requests share `STATUS_REQUEST_LIMIT`, which defaults to 600 requests per minute per client address (IPv6 /56) on each Nightscout process. Clients behind a shared address can use up the same allowance. Check that `TRUST_PROXY` matches your proxy setup. Test simultaneous dashboard reloads and monitoring checks. On HTTP 429, wait for the number of seconds in `Retry-After` before trying again.
+API v1 status requests share `STATUS_REQUEST_LIMIT`, which defaults to 600 requests per minute per client address (IPv6 /56). Clients behind a shared address can use up the same allowance. Check that `TRUST_PROXY` matches your proxy setup. Test simultaneous dashboard reloads and monitoring checks. On HTTP 429, wait for the number of seconds in `Retry-After` before trying again.
 
 ### Check incremental history
 
@@ -148,8 +205,30 @@ API v3 distinguishes insulin-only, carb-only and combined Meal Bolus records at 
 
 ## Verify the dashboard and reports
 
-- Modern is the default when no preference is set. Stored browser choices take precedence, including Classic and colour-blind themes. `THEME=default` selects Classic on the server. Use **Reset, and use defaults** to return a browser to the site's settings. See [dashboard preferences](modern-dashboard.md).
-- Check a fresh browser and one with saved preferences. Confirm current glucose, units, trend and age against the uploader. Verify the next live update, reconnect, sound, acknowledgement and snooze expiry on the devices that receive alarms.
+**To keep the v15 Classic layout, set `THEME=2014` or `THEME=classic`.** The old value `default` now selects Immersive. Check each browser because saved choices take precedence over server settings. **Reset, and use defaults** restores the site settings in that browser.
+
+| Previous setting or desired appearance | What to use in v16 |
+|---|---|
+| Unset, `default`, `colors` or `modern` | Immersive, with readings coloured by range. |
+| `colorblindfriendly` | Immersive with the blue-orange palette unless another palette is selected. |
+| Responsive layout with mostly grey readings | `THEME=reserved`. Check both the alarm and stale-data indicators. |
+| Connected glucose trace | `READINGS=line` or `READINGS=both` on Immersive or Reserved. The default is `dots`. Classic always uses dots. |
+
+The four palettes and browser controls are described in [Display settings](modern-dashboard.md#display-settings). Changing the display does not change alarm thresholds.
+
+### Compare the live display
+
+- Reload an existing tab with its old cache intact and open a fresh browser. On a test site check the current value, trend arrow and units against the alarm background. Urgent rings should leave the readings visible. Check the snooze controls on a narrow screen. Routine cache clearing is unnecessary.
+- On the lower chart, scroll horizontally or hold Shift while using the mouse wheel. Confirm the time window moves and return to the latest reading. Compare the clock view with the dashboard after several closely spaced uploads. Check the value, direction and age after reconnecting.
+- If an Insulet status omits the reservoir amount, expect **Unknown** unless the uploader supplies a display override. A reported refill or an explicit 50+ U can still appear.
+- Optional browser settings add the scheduled rate alongside a temporary basal, reported OpenAPS activity in U/min, and target, ISF, CR and sensitivity ratio from the latest OpenAPS suggestion. All start off. Values labelled **Uploader units** can differ from the dashboard units. Missing fields are omitted.
+- Compare glucose, units, trend and age with the uploader in both browsers. Verify the next live update, reconnect, sound, acknowledgement and snooze expiry on the devices that receive alarms.
+
+### Compare historical reports
+
+- Use the profile time zone when checking yesterday and previous-week shortcuts. Filter treatment notes alongside event type. Exclude a date or days containing an event, then check that Week to Week counts only selected days in its weekly and calendar-month averages. Missing profile history or unfinished days leave basal and total insulin unavailable.
+- In Day to Day, enable **Profile targets** to see the scheduled range. Temporary targets and overrides can differ from that schedule. Enable IOB or COB and hover over a reading to see the most recent Loop value at or before that time, up to 15 minutes old. A missing hover value is distinct from zero. Day to Day and Loopalyzer can show a labelled treatment estimate for a metric missing for a whole day. They preserve gaps within uploaded series.
+- Check the IOB scale, prediction colours, exercise captions and temporary target units. In Profiles, switch between records to check uploaded Loop limits and presets.
 - Compare the same dates and time zone in both releases. Confirm a note-only edit preserves the reading, units and full timestamp. Check meal counts across Day to Day and Daily Stats. Hourly Stats distinguishes unavailable basal data from a zero adjustment.
 - Distribution percentages use processed readings, including short-gap interpolation. A long gap contributes no readings. The default 70–180 mg/dL range includes 180. A custom 70–180 range places 180 in the high band. The fixed summary keeps its standard thresholds. Distribution and Daily Stats remember Bar or Pie separately.
 
@@ -169,9 +248,8 @@ Check for a warning and confirm the result on a second device.
 
 **For integrations**, acknowledgement requires `notifications:*:ack` and
 the active alarm's level and group. Send the duration (`time` over HTTP)
-as a positive whole number of milliseconds. Omitting it selects 30 minutes or the configured
-maximum, whichever is shorter. With MongoDB sharing enabled, the server
-also rejects shared snoozes longer than 24 hours.
+as a positive whole number of milliseconds. Omitting it selects 30 minutes
+or the configured maximum, whichever is shorter.
 
 For glucose alarms, echo the received `eventName` (`high` or `low`) in the
 query to `GET /api/v1/notifications/ack` or as the fourth argument of the
@@ -191,48 +269,12 @@ Use an isolated test site with synthetic data and notification delivery disabled
 1. Check the source shown for insulin on board (IOB) and carbs on board (COB). Simulate a gap in device status while glucose updates continue. A Care Portal estimate can differ from a device reading. Check that an unavailable value is distinguishable from zero, then resume uploads and confirm the new device values appear.
 2. In Classic and Modern, snooze a test high and confirm a low still sounds. Repeat in reverse. Snooze a warning and verify that an urgent alarm in the same direction still sounds.
 3. Check the full snooze period, reconnect and expiry on each receiving device. If the condition persists, the alarm should sound again after expiry.
-4. If the site uses multiple server processes, test clients on different processes. By default, restarting or switching processes can bring the alarm back early, even when they use the same database.
-
-### Share snoozes across server processes
-
-Snoozes stay in memory by default. A single process needs no configuration change.
-To share manual snoozes across processes serving **one site**, upgrade every process
-to v16, synchronise their clocks and use the same alarm settings and MongoDB database.
-Set `ALARM_SNOOZE_SHARING=on` on each process. Use a dedicated
-`MONGO_ALARMSNOOZE_COLLECTION` per site if several sites use one database.
-Sites with renamed data collections or a custom authentication prefix must also
-choose a non-default snooze collection. Check startup logs for a disabled sharing
-warning or a failed expiry index. No existing data needs converting.
-
-1. On a test site, get the same urgent high alarm on two processes. Acknowledge on the first. The second should clear on its next evaluation. Reconnect to a newly started process and check that the snooze survives until its original expiry.
-2. Verify that a low still sounds during a high snooze, and vice versa. Check that an urgent snooze also covers a warning in that direction and a warning allows escalation.
-3. Let the snooze expire. With the same condition still present, check that every process can sound again.
-
-The process receiving the acknowledgement must have that alarm active. A request
-routed elsewhere can be refused. An evaluation already in progress can still
-sound, and a push already sent cannot be recalled. The default wait for MongoDB
-is 500 ms. A read failure leaves local alarm decisions in force. If a write is
-unconfirmed, the acknowledging process still snoozes locally and other processes
-may sound. See the [storage and failure behaviour](data-schemas/alarmsnooze-schema.md).
-
-**Pushover callbacks.** Only the process that sent an emergency notification
-can match its receipt. A callback routed to another process, or received after
-the sender restarts, returns HTTP 200 without snoozing the alarm. Sharing
-propagates a snooze only after the sender accepts the acknowledgement. Test
-callback routing with a test recipient before relying on this behaviour.
-
-**HTTP integrations.** A 503 from `GET /api/v1/notifications/ack` means the
-local timer started but MongoDB did not confirm the shared write in time.
-Other devices may still sound. Show a warning and check the current alarm
-before retrying. The local alarm may already be clear, so an immediate retry
-can return 400.
-
-To disable sharing, turn it off on all processes and restart them. This clears
-local timers. v15 ignores the extra collection. Re-enabling sharing before
-expiry can restore an earlier snooze.
+4. Connect two viewers to the same site. Acknowledge a test alarm from one viewer and check that the other receives the clear. Restart the test server and reconnect both viewers. The server keeps snoozes in memory, so an active condition can trigger another alarm after restart.
 
 ## If you need to roll back
 
-Pause writes and capture the current database state first. Record which uploads arrived after the backup. Restore the previous app image, runtime and app configuration while **keeping the current database server and volume**. Do not run an old Compose file wholesale after a database upgrade. Check connection, indexes, authenticated reads, retries, new writes and alert delivery. The earlier app can still encounter the original meal overwrite behaviour.
+For a single site on MongoDB, rolling back the application normally leaves the database in place. A database restore is a separate recovery step.
 
-Database recovery is a separate operation. If needed, restore the verified backup to a separate location, compare it with the current data and account for every later write before switching over. Avoid automated index removal, blind replay or overwriting the only copy.
+Pause writes and capture the current database state first. If your host uses `/api/health`, restore the previous probe before switching back to v15. Record which uploads arrived after the backup. Restore the previous app image, runtime and app configuration while **keeping the current database server and volume**. Do not run an old Compose file wholesale after a database upgrade. Restore the original theme settings and reload each viewer. Check connection, indexes, authenticated reads, retries, new writes and alert delivery. The earlier app can still encounter the original meal overwrite behaviour.
+
+If database recovery is needed, restore the verified backup to a separate location, compare it with the current data and account for every later write before switching over. Avoid automated index removal, blind replay or overwriting the only copy.

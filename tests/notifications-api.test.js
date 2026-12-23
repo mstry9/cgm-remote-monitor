@@ -1,5 +1,7 @@
 'use strict';
 
+const withPorts = require('./fixtures/storage-ports');
+
 var request = require('supertest');
 var should = require('should');
 var Stream = require('stream');
@@ -21,7 +23,7 @@ describe('Notifications API', function ( ) {
     env.enclave.isApiKey(known).should.equal(true);
     env.testMode = true;
 
-    var ctx = {
+    var ctx = withPorts({
       bus: new Stream
       , ddata: {
         lastUpdated: Date.now()
@@ -33,7 +35,7 @@ describe('Notifications API', function ( ) {
       }
       , levels: levels
       , language: language
-    };
+    });
 
     ctx.authorization = require('../lib/authorization')(env, ctx);
 
@@ -78,22 +80,6 @@ describe('Notifications API', function ( ) {
     await ack().expect(400);
     clears.should.equal(1);
     notifications.getAlarmForTests(1).silenceTime.should.equal(30 * 60000);
-  });
-
-  it('reports a local-only acknowledgement when the shared write fails', async function localOnly () {
-    const ctx = {
-      bus: new Stream(), levels, ddata: {lastUpdated: Date.now()},
-      authorization: {isPermitted: () => (req, res, next) => next()},
-      alarmStorage: {getSnoozes: async () => [], setSnooze: async () => { throw new Error('offline'); }}
-    };
-    const service = ctx.notifications = require('../lib/notifications')({settings: require('../lib/settings')()}, ctx);
-    const app = require('express')();
-    app.enable('api');
-    app.use('/', notificationsAPI(app, {}, ctx));
-    service.requestNotify({title: 'test', message: 'test', plugin: examplePlugin, level: 2, eventName: 'low'});
-    await service.process();
-    await request(app).get('/notifications/ack?level=2&eventName=low').expect(503);
-    await request(app).get('/notifications/ack?level=2&eventName=low').expect(400);
   });
 
   it('applies the urgent event limit over HTTP independently of display flags', async function urgentLimits () {
@@ -163,7 +149,7 @@ describe('Notifications API', function ( ) {
 
   it('acknowledges a known receipt once and answers 200 to its repeated callback', async function () {
     var acks = [];
-    var ctx = {
+    var ctx = withPorts({
       bus: new Stream
       , levels: levels
       , notifications: { currentAlarmId () { return 1; }, ackFromClient (...args) { acks.push(args); return true; } }
@@ -172,7 +158,7 @@ describe('Notifications API', function ( ) {
           callback(null, JSON.stringify({ receipt: 'known' }));
         }
       }
-    };
+    });
     var env = {
       settings: {
         isAlarmEventEnabled: function () { return true; }

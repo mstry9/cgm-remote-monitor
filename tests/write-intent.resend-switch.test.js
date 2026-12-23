@@ -139,6 +139,25 @@ describe('ID-RESEND-SWITCH: the rule table', function ( ) {
 
   ['acknowledge', 'refuse'].forEach(function (mode) {
     const outcome = mode === 'acknowledge' ? 'unchanged' : 'refused';
+    it(mode + ': repeated entries keep item positions, bulk counts and one intent event', async function () {
+      const bus = new EventEmitter();
+      const events = [];
+      bus.on(writeIntent.INTENT_EVENT, e => events.push(e));
+      const env = { write: { resend: mode, deletedResend: 'stay' } };
+      const step = writeIntent.forCollectionIntent(storage('entries', 'v1/internal', bus), 'entries', 'v1/internal', { env, bus });
+      const a = randomUUID(), b = randomUUID();
+      const docs = [a, a, b, b].map((identifier, i) => ({
+        type: 'sgv', date: NOW - (mode === 'refuse' ? 6000 : 10000) + i, identifier, sgv: 110 + i
+      }));
+      const written = await step.write({ op: 'create', docs });
+      assert.deepEqual(written.items.map(row => row.outcome), ['inserted', outcome, 'inserted', outcome]);
+      assert.deepEqual(written.items.map(row => row.index), [0, 1, 2, 3]);
+      assert.equal(written.adapter.upsertedCount, 2);
+      assert.equal(written.adapter.matchedCount, 0);
+      assert.deepEqual(Object.values(written.adapter.upsertedIds), [docs[0]._id, docs[2]._id]);
+      assert.equal(events.length, 1);
+    });
+
     CASES.forEach(function ([name, source, body, fields]) {
       it(mode + ': ' + name + ' from ' + source + ' answers ' + outcome + ', writes nothing, updated absent or [ ], one event record', async function ( ) {
         const seeded = await seed(fields);
@@ -222,7 +241,8 @@ describe('ID-RESEND-SWITCH: the rule table', function ( ) {
         , identifier: seeded.identifier, reason });
       assert.equal(events.length, 1);
       const e = JSON.parse(JSON.stringify(events[0]));
-      assert.deepStrictEqual(e, { collection: 'food', source: 'v3', op: 'create', collapsed: false
+      // B7 rule 3: a single-site, unclocked settle carries explicit null metadata.
+      assert.deepStrictEqual(e, { collection: 'food', source: 'v3', op: 'create', tenant: null, stamp: null, collapsed: false
         , records: [{ _id: e.records[0]._id, identifier: seeded.identifier, outcome, problems: [reason] }]
         , counts: { records: 1, outcomes: { [outcome]: 1 } } });
       assert(Object.isFrozen(events[0]));

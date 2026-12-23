@@ -23,6 +23,10 @@ This index provides navigation for the Nightscout documentation structure. Each 
 - [Modernization Roadmap](./meta/modernization-roadmap.md) - Future direction and priorities
 - [Documentation Progress](./meta/DOCUMENTATION-PROGRESS.md) - What's been documented, what's pending
 
+### Beta Features (Nightscout 16)
+- [OIDC sign-in](./oidc-sign-in.md) - Operator guide for sign-in through an identity provider
+- [Multitenant role settings](./multitenant-settings.md) - Settings for the PostgreSQL multitenant roles
+
 ### System Audits
 - [API Layer Audit](./audits/api-layer-audit.md) - REST endpoints (v1, v2, v3)
 - [Data Layer Audit](./audits/data-layer-audit.md) - MongoDB collections and storage
@@ -45,7 +49,6 @@ This index provides navigation for the Nightscout documentation structure. Each 
 ### Data Schemas
 - [Treatments Schema](./data-schemas/treatments-schema.md) - Treatment collection fields
 - [Profiles Schema](./data-schemas/profiles-schema.md) - Profile structure
-- [Alarm Snooze Schema](./data-schemas/alarmsnooze-schema.md) - Alarm snooze state for multi-instance deploys
 
 ### Proposals
 - [OIDC Actor Identity](./proposals/oidc-actor-identity-proposal.md) - Verified actor identity RFC

@@ -4,18 +4,41 @@ All notable changes to cgm-remote-monitor are documented in this file.
 
 ## [Unreleased]
 
+### Beta features
+
+These are included for preview and feedback. Both are off unless you turn them
+on, and both may change in a later release. See
+[beta features](docs/upgrade-to-v16.md#beta-features) in the upgrade guide.
+
+- **Sign-in through an identity provider (OIDC), beta.** Add `oidc` to `ENABLE`
+  and follow the [OIDC sign-in guide](docs/oidc-sign-in.md). The API secret and
+  tokens keep working.
+- **Multitenant roles, beta.** `nightscout multitenant <role>` serves many sites
+  from one PostgreSQL deployment. Not yet recommended for sites people rely on
+  for alarms. The commands `admin`, `migrate`, `load`, `compare` and
+  `legacy-catchup` serve these deployments. See the
+  [README](README.md#multitenant-roles-nightscout-multitenant-beta).
+
 ### Added
 
+- **Dashboard navigation** supports horizontal scrolling and Shift+wheel over the lower chart to move the visible time window. Vertical scrolling still moves the page.
+- **Display settings** let you choose a theme, one of four palettes and how readings are drawn. Immersive and Reserved support dots, a line or both. The original 2014 layout uses dots.
+- **`TRUST_PROXY=private`** trusts proxies on loopback, private, link-local and
+  carrier-grade NAT addresses, without counting hops. A caller on the public
+  internet cannot choose its address; every host on those networks can.
+  **`TRUST_PROXY_CLIENT_HEADER`** names one header your platform sets to the
+  client address (for example `do-connecting-ip` or `Fly-Client-IP`). Nightscout
+  reads it only from a trusted proxy, and setting it with `TRUST_PROXY` unset
+  means `private`. Both are opt-in; unset behaves as before, and logs once when
+  `private` would resolve a different address. See the
+  [proxy guide](docs/proposals/trusted-proxy-migration.md#which-setting-for-which-deployment).
+- **Hosted readiness** checks can use [GET /api/health](docs/upgrade-to-v16.md#check-hosted-readiness) without a token. The response contains only a status. It checks startup and database access.
 - **Dashboard settings** can show scheduled basal alongside a temporary rate, reported OpenAPS insulin activity, and fields from the latest OpenAPS suggestion. These options default to off.
 - **Day to Day** now labels exercise and temporary targets, matches the prediction key to the chart and shows a right-hand IOB scale. Day to Day and Loopalyzer check for uploaded IOB and COB separately each day and identify treatment estimates.
 - **Reports** can exclude days by event type or date. Treatments can filter individual notes, and Profiles shows uploaded Loop limits and override presets.
 - **Week to Week** shows weekly insulin and nutrition cards. Expand the comparison table for totals and daily averages by week and calendar month, using only selected days.
 - **Report date shortcuts** use the profile timezone. Select yesterday, two days ago or either of the last two complete weeks.
-- **Day to Day** can overlay scheduled profile targets and show them alongside historical Loop IOB and COB on hover. Reference lines have more contrast and logarithmic axis labels preserve fractional mmol/L thresholds.
-
-- **Multi-instance alarm snoozes** can now be shared through MongoDB. Set
-  `ALARM_SNOOZE_SHARING=on` on each process serving the same site. The default
-  stays local. See [setup and checks](docs/upgrade-to-v16.md#share-snoozes-across-server-processes).
+- **Day to Day** can overlay scheduled profile targets. Hover over a glucose reading to see the scheduled range and timestamped Loop IOB and COB when available. Reference lines have more contrast and logarithmic axis labels preserve fractional mmol/L thresholds.
 
 - **AAPSClient treatment history** now has an admin warning and a read-only
   check for groups larger than 500 records. Operators can
@@ -28,6 +51,19 @@ All notable changes to cgm-remote-monitor are documented in this file.
 
 ### Changed
 
+- **Sign-in delays behind a proxy.** With `TRUST_PROXY` unset, Nightscout
+  cannot verify client addresses. After repeated failures from different
+  clients through one proxy, other sign-ins through it wait up to 250 ms. This
+  slows guessing one request at a time but not concurrent requests, and it is
+  not a per-client limit. Set `TRUST_PROXY` for your proxy chain (`private`
+  behind proxies on a private network;
+  [which value](docs/proposals/trusted-proxy-migration.md#which-setting-for-which-deployment))
+  and limit sign-in attempts at the ingress. Existing proxy settings continue
+  to work. See the [upgrade check](docs/upgrade-to-v16.md#check-sign-ins-behind-a-proxy).
+- **Installed packages.** Every install now includes the libraries the beta
+  features use: `pg`, `pg-copy-streams`, `@prometheus-io/client`,
+  `openid-client`, `jose` and `csv-parse`. An ordinary site does not use
+  PostgreSQL.
 - **Clock views** use the newest reading in a group for the value, direction and age. Late polls cannot replace newer results.
 - **Pump** shows Unknown when an Insulet status omits the reservoir amount. Explicit uploader messages such as 50+ U and numeric refills still display.
 
@@ -41,10 +77,8 @@ All notable changes to cgm-remote-monitor are documented in this file.
 - **Node.js runtime:** Upgrade to Node 22.24.0+, 24.24.0+ or 26.15.0+
   on the respective supported lines before installing v16. Docker and nvm
   now use Node 24.24.0. See the [runtime upgrade guide](docs/runtime-upgrade.md).
-- **Default theme:** Use Modern for new browser views when no theme is configured,
-  including new deployments from the application templates. Preserve explicit
-  server settings and saved browser preferences. Keep the previous `default`
-  theme available as Classic in Settings.
+- **Theme migration** maps `default`, `modern`, `colors` and an unset theme to Immersive. To keep Classic, select `2014` or `classic`. The default reading style is dots. See the [display upgrade checklist](docs/upgrade-to-v16.md#verify-the-dashboard-and-reports).
+- **Server log prefixes** respect terminal colour support, `NO_COLOR`, `NODE_DISABLE_COLORS` and explicit `FORCE_COLOR` settings. Redirected logs normally contain plain prefixes.
 - **API v1 upload limits** default to 50 MiB per JSON request for entries,
   treatments, device status, profiles or food. Review
   `UPLOAD_BODY_LIMIT` and any smaller proxy limit. Status requests now share
@@ -72,6 +106,20 @@ All notable changes to cgm-remote-monitor are documented in this file.
 
 ### Fixed
 
+- **Treatment and activity timestamps** from older xDrip+ versions can contain
+  Persian or Arabic-Indic digits. API v1 accepts those digits in `created_at`
+  and still requires an explicit UTC offset. A response that used this
+  compatibility setting includes `Deprecation: true`. Set
+  `V1_LOCALIZED_TIMESTAMP_DIGITS=false` to require ASCII digits.
+- **Glucose uploads** return the correct record ID when a later reading in
+  the same batch moves the timestamp. The `acknowledge` and `refuse` modes
+  of `WRITE_RESEND` also apply to duplicates within a batch.
+- **Reports** retry a full page of 1,000 treatments. If a day contains more
+  than 10,000 treatments or the request fails, the report identifies the day
+  and withholds partial results. Day to Day and Week to Week calculate the
+  extended part of a combo bolus from its hourly rate and elapsed time.
+- **Cached dashboard assets** use a build-specific stylesheet URL. Urgent rings no longer obscure readings and the glucose value, arrow and units remain legible during an alarm. Snooze controls remain clickable on responsive layouts.
+- **URL handling** avoids the Node.js `DEP0169` warning when negotiating API formats, importing settings and sending webhooks.
 - **Dashboard live updates** keep working behind proxies that replace the
   public hostname, including proxies that send no X-Forwarded-Host. On
   HTTPS, Nightscout accepts what the browser reports as a request to its
@@ -130,6 +178,11 @@ All notable changes to cgm-remote-monitor are documented in this file.
   targets invisible when OpenAPS is selected. They previously appeared as
   overlapping black rings that disappeared as the pointer moved over them.
   Reading highlights and OpenAPS tooltips remain available on hover.
+
+### Testing and builds
+
+- The test runner supports per-file database isolation, filtered runs and reusable site fixtures. Shuffled runs isolate connection settings, clean up batch data and start historical fixtures when their scenario runs. The initial database safety check remains in place.
+- CI pulls MongoDB service images from the public ECR mirror and retries transient rehearsal pulls. Release tags promote the matching tested development image.
 
 ## [15.0.9] - 2026-10-21
 
